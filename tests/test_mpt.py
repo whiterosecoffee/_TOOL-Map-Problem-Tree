@@ -189,6 +189,24 @@ class CliTests(unittest.TestCase):
         self.assertNotIn("c2", Graph.load(self.f).nodes)
         self.assertEqual(r("walk", self.f, "--root", "nope")[0], 1)
 
+    def test_distance_and_lca(self):
+        g = Graph()
+        for node in "abcd":
+            g.add_node(node, node)
+        g.add_edge("b", "a", weight=9, tree=True)
+        g.add_edge("c", "b", tree=True)
+        g.add_edge("a", "c")
+        g.save(self.f)
+
+        run = self.run_cli
+        self.assertEqual(run("distance", self.f, "a", "c"), (0, "2\n", ""))
+        self.assertEqual(run("distance", self.f, "d", "d"), (0, "0\n", ""))
+        self.assertEqual(run("lca", self.f, "a", "b", "--root", "a"), (0, "a\n", ""))
+        self.assertEqual(run("lca", self.f, "a", "b", "--root", "c"), (0, "b\n", ""))
+        for command in ("distance", "lca"):
+            self.assertEqual(run(command, self.f, "a", "d")[0], 1)
+            self.assertEqual(run(command, self.f, "a", "missing")[0], 1)
+
     def test_import_export_render(self):
         src = os.path.join(self.dir.name, "o.md")
         with open(src, "w", encoding="utf-8") as fh:

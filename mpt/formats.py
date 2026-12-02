@@ -1,4 +1,4 @@
-"""Import/export (Markdown outline, OPML) and rendering (text, Mermaid, DOT).
+"""Import/export (Markdown outline, OPML) and rendering (text, Mermaid, DOT, SVG).
 
 Outline convention: a child is a *cause* of its parent, so the top item is the
 focal problem and import creates edges child -> parent (cause -> effect).
@@ -7,7 +7,7 @@ import re
 import xml.etree.ElementTree as ET
 
 from .model import MptError
-from .tree import preorder_depth
+from .tree import center, components, preorder_depth, rooted, view
 
 
 def slug(label):
@@ -128,4 +128,73 @@ def render_dot(g, v=None):
     return "\n".join(lines) + "\n"
 
 
-RENDERERS = {"text": render_text, "mermaid": render_mermaid, "dot": render_dot}
+def render_svg(g, v=None):
+    """Lay out all components with the selected root in the first row."""
+    if v is None:
+        v = view(g)
+    positions, labels = {}, {}
+    row = 0
+    for component in sorted(components(v.adj), key=lambda nodes: v.root not in nodes):
+        if v.root in component:
+            root, children = v.root, v.children
+        else:
+            root = center(v.adj, component)
+            _, children = rooted(v.adj, root)
+        for node, depth in preorder_depth(children, root):
+            positions[node] = (20 + 44 * depth, 20 + 54 * row)
+            # Keep labels on one line and replace characters invalid in XML 1.0.
+            labels[node] = re.sub(
+                r"[^\x20-\uD7FF\uE000-\uFFFD\U00010000-\U0010FFFF]",
+                "\uFFFD",
+                " ".join(g.label(node).split()),
+            )
+            row += 1
+        row += 1
+
+    widths = {node: max(72, 24 + 15 * len(label)) for node, label in labels.items()}
+    width = max(x + widths[node] for node, (x, _) in positions.items()) + 20
+    height = max(y for _, y in positions.values()) + 54
+    svg = ET.Element("svg", {
+        "xmlns": "http://www.w3.org/2000/svg",
+        "viewBox": f"0 0 {width} {height}",
+        "width": str(width),
+        "height": str(height),
+        "role": "img",
+    })
+    ET.SubElement(svg, "title").text = "Problem tree"
+    defs = ET.SubElement(svg, "defs")
+    marker = ET.SubElement(defs, "marker", id="arrow", viewBox="0 0 8 8",
+                           refX="8", refY="4", markerWidth="8", markerHeight="8",
+                           orient="auto")
+    ET.SubElement(marker, "path", d="M0 0 L8 4 L0 8 Z", fill="#526579")
+
+    marked = g.has_marked()
+    for edge in g.edges:
+        source, target = edge["src"], edge["dst"]
+        sx, sy = positions[source]
+        tx, ty = positions[target]
+        below = sy < ty
+        start_y = sy + 34 if below else sy
+        end_y = ty if below else ty + 34
+        attrs = {
+            "x1": str(sx + 18), "y1": str(start_y),
+            "x2": str(tx + 18), "y2": str(end_y),
+            "stroke": "#526579", "marker-end": "url(#arrow)",
+        }
+        if marked and not edge["tree"]:
+            attrs["stroke-dasharray"] = "5 4"
+        ET.SubElement(svg, "line", attrs)
+
+    for node, (x, y) in positions.items():
+        group = ET.SubElement(svg, "g")
+        ET.SubElement(group, "rect", x=str(x), y=str(y), width=str(widths[node]),
+                      height="34", rx="6", stroke="#526579",
+                      fill="#dbeafe" if node == v.root else "#fff")
+        ET.SubElement(group, "text", x=str(x + 12), y=str(y + 22),
+                      fill="#182638", attrib={"font-family": "sans-serif",
+                                               "font-size": "14"}).text = labels[node]
+    ET.indent(svg)
+    return ET.tostring(svg, encoding="unicode") + "\n"
+
+
+RENDERERS = {"text": render_text, "mermaid": render_mermaid, "dot": render_dot, "svg": render_svg}

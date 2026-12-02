@@ -89,6 +89,11 @@ def cmd_span(a):
     print(f"{a.algo}: {t} tree edge(s), {nt} non-tree edge(s), {nc} component(s)")
 
 
+def cmd_swap_edge(a):
+    mutate(a.file, lambda g: tree.swap_edge(g, a.promote, a.demote))
+    print(f"promoted {' -- '.join(a.promote)} and demoted {' -- '.join(a.demote)}")
+
+
 def cmd_info(a):
     g = Graph.load(a.file)
     te = g.tree_edges()
@@ -138,6 +143,29 @@ def cmd_axis(a):
     out_nodes(g, ((x, {}) for x in nodes), a.json)
 
 
+def cmd_distance(a):
+    g = Graph.load(a.file)
+    g.require(a.first)
+    g.require(a.second)
+    v = tree.view(g, a.first)
+    route = tree.path(v.adj, a.first, a.second)
+    if route is None:
+        raise MptError(f"no tree path between {a.first} and {a.second}")
+    print(len(route) - 1)
+
+
+def cmd_lca(a):
+    g = Graph.load(a.file)
+    g.require(a.first)
+    g.require(a.second)
+    v = tree.view(g, a.root)
+    tree.in_view(v, a.first)
+    tree.in_view(v, a.second)
+    first_lineage = {a.first, *tree.ancestors(v, a.first)}
+    print(next(node for node in [a.second, *tree.ancestors(v, a.second)]
+               if node in first_lineage))
+
+
 def _causal(a, upstream):
     g = Graph.load(a.file)
     out_nodes(g, ((n, {"depth": d}) for d, n in tree.causal_walk(g, a.node, upstream)), a.json)
@@ -167,7 +195,7 @@ def _emit(text, path):
 
 def cmd_render(a):
     g = Graph.load(a.file)
-    v = tree.view(g, a.root) if a.to == "text" else None
+    v = tree.view(g, a.root) if a.to in {"text", "svg"} else None
     _emit(formats.RENDERERS[a.to](g, v), a.output)
 
 
@@ -235,6 +263,12 @@ def build_parser():
     sp.add_argument("--root", help="start node for bfs/dfs")
     sp.add_argument("--max", action="store_true", help="mst: keep the heaviest edges instead of the lightest")
 
+    sp = add("swap-edge", cmd_swap_edge, "exchange a tree edge with an existing cross-link")
+    sp.add_argument("--in", dest="promote", nargs=2, required=True, metavar="NODE",
+                    help="endpoints of the cross-link to promote")
+    sp.add_argument("--out", dest="demote", nargs=2, required=True, metavar="NODE",
+                    help="endpoints of the tree edge to demote")
+
     add("info", cmd_info, "counts, centre and diameter")
 
     sp = add("walk", cmd_walk, "walk the tree", root=True, js=True)
@@ -245,6 +279,14 @@ def build_parser():
     sp.add_argument("axis", choices=["ancestors", "descendants", "siblings", "children", "parent", "path-to"])
     sp.add_argument("--to", help="target node for path-to")
 
+    for name, fn, help_text, use_root in (
+        ("distance", cmd_distance, "count tree edges between two nodes", False),
+        ("lca", cmd_lca, "find the lowest common ancestor in a rooted view", True),
+    ):
+        sp = add(name, fn, help_text, root=use_root)
+        sp.add_argument("first", metavar="NODE")
+        sp.add_argument("second", metavar="NODE")
+
     sp = add("why", cmd_why, "walk to causes (upstream, whole graph)", js=True)
     sp.add_argument("node")
     sp = add("so-what", cmd_so_what, "walk to effects (downstream, whole graph)", js=True)
@@ -253,7 +295,7 @@ def build_parser():
     sp = add("reroot", cmd_reroot, "print the tree outline re-rooted at NODE")
     sp.add_argument("node")
 
-    sp = add("render", cmd_render, "render to text, mermaid or dot", root=True)
+    sp = add("render", cmd_render, "render to text, Mermaid, DOT or SVG", root=True)
     sp.add_argument("--to", choices=sorted(formats.RENDERERS), default="text")
     sp.add_argument("-o", "--output")
 

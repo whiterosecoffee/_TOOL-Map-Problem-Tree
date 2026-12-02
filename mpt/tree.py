@@ -208,6 +208,30 @@ def path(adj, a, b):
     return out[::-1]
 
 
+def swap_edge(g, promote, demote):
+    """Exchange an off-tree edge and a tree edge on its fundamental cycle."""
+    for node in (*promote, *demote):
+        g.require(node)
+    incoming = g.find_edge(*promote)
+    outgoing = g.find_edge(*demote)
+    if incoming is None or outgoing is None:
+        raise MptError("both edges must already exist in the graph")
+    if incoming["tree"] or not outgoing["tree"]:
+        raise MptError("--in must be off-tree and --out must be a marked tree edge")
+
+    edges = g.tree_edges()
+    check_forest(g.nodes, edges)
+    route = path(adjacency(g.nodes, edges), *promote)
+    if route is None:
+        raise MptError("--in connects separate tree components; run `mpt span` to join them")
+    outgoing_endpoints = set(demote)
+    if not any({a, b} == outgoing_endpoints for a, b in zip(route, route[1:])):
+        raise MptError("--out must be on the tree path between the --in endpoints")
+
+    incoming["tree"] = True
+    outgoing["tree"] = False
+
+
 def causal_walk(g, start, upstream):
     """BFS over directed edges (whole graph, not just the tree). Yields (depth, node).
 
