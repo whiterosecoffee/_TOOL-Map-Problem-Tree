@@ -4,9 +4,9 @@ import json
 import os
 import sys
 
-from . import formats, tree
+from . import catalog, formats, tree
 from .model import Graph, MptError, mutate
-from .span import ALGOS, span
+from .span import ALGOS, count_spans, span
 
 
 def out_nodes(g, rows, as_json):
@@ -87,6 +87,27 @@ def cmd_undo(a):
 def cmd_span(a):
     t, nt, nc = mutate(a.file, lambda g: span(g, a.algo, a.root, a.max))
     print(f"{a.algo}: {t} tree edge(s), {nt} non-tree edge(s), {nc} component(s)")
+
+
+def cmd_count_spans(a):
+    counts = count_spans(Graph.load(a.file))
+    print(json.dumps(counts) if a.json else counts["tree_count"])
+
+
+def cmd_catalog(a):
+    result = catalog.discover(a.parsers, a.query, a.depth)
+    if a.graph:
+        result = catalog.as_graph(result["commands"])
+    if a.json or a.graph:
+        print(json.dumps(result))
+        return
+    for name, row in result["commands"].items():
+        effect = "edit" if row["writes_graph"] else "read"
+        print(f"{row['distance']}\t{name}\t{effect}\t{row['summary']}")
+        if a.query:
+            print(f"  {row['usage']}")
+    if not a.query:
+        print("Use mpt catalog COMMAND --depth 1 to see related commands.")
 
 
 def cmd_swap_edge(a):
@@ -220,10 +241,13 @@ def cmd_export(a):
 def build_parser():
     p = argparse.ArgumentParser(prog="mpt", description="Map Problem Tree: traverse and edit free spanning trees.")
     sub = p.add_subparsers(dest="cmd", required=True)
+    parsers = {}
 
-    def add(name, fn, help_, root=False, js=False):
-        sp = sub.add_parser(name, help=help_)
-        sp.add_argument("file", help="graph JSON file")
+    def add(name, fn, help_, *, root=False, js=False, file=True, writes=False):
+        sp = sub.add_parser(name, help=help_, description=help_)
+        parsers[name] = (sp, writes)
+        if file:
+            sp.add_argument("file", help="graph JSON file")
         sp.set_defaults(fn=fn)
         if root:
             sp.add_argument("--root", help="root of the view (default: tree centre)")
@@ -231,10 +255,18 @@ def build_parser():
             sp.add_argument("--json", action="store_true", help="emit JSON lines")
         return sp
 
-    sp = add("init", cmd_init, "create an empty graph file")
+    sp = add("catalog", cmd_catalog, "search commands and explore related workflows", file=False)
+    sp.set_defaults(parsers=parsers)
+    sp.add_argument("query", nargs="?", default="", help="command ID or search terms")
+    sp.add_argument("--depth", type=int, choices=range(9), default=0, help="related steps in either direction")
+    output = sp.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true", help="emit the command catalog as JSON")
+    output.add_argument("--graph", action="store_true", help="emit a traversable mpt graph as JSON")
+
+    sp = add("init", cmd_init, "create an empty graph file", writes=True)
     sp.add_argument("--force", action="store_true")
 
-    sp = add("add", cmd_add, "add a node, optionally linked to an existing one")
+    sp = add("add", cmd_add, "add a node, optionally linked to an existing one", writes=True)
     sp.add_argument("id")
     sp.add_argument("label")
     sp.add_argument("--type", default="node", help="problem, cause, effect, evidence, objective, action, ...")
@@ -243,27 +275,30 @@ def build_parser():
     g.add_argument("--causes", metavar="NODE", help="new node is a cause of NODE")
     g.add_argument("--caused-by", metavar="NODE", help="new node is an effect of NODE")
 
-    sp = add("link", cmd_link, "link two existing nodes (cause -> effect)")
+    sp = add("link", cmd_link, "link two existing nodes (cause -> effect)", writes=True)
     sp.add_argument("cause")
     sp.add_argument("effect")
     sp.add_argument("--weight", type=float, default=1.0)
     sp.add_argument("--tree", action="store_true", help="mark the edge as a spanning-tree edge")
 
-    sp = add("move", cmd_move, "move a node (and its subtree) under another node", root=True)
+    sp = add("move", cmd_move, "move a node (and its subtree) under another node", root=True, writes=True)
     sp.add_argument("node")
     sp.add_argument("--to", required=True, metavar="NODE", help="new neighbour toward the root")
 
-    sp = add("delete", cmd_delete, "delete a node and its edges")
+    sp = add("delete", cmd_delete, "delete a node and its edges", writes=True)
     sp.add_argument("node")
 
-    add("undo", cmd_undo, "undo the last change")
+    add("undo", cmd_undo, "undo the last change", writes=True)
 
-    sp = add("span", cmd_span, "mark a spanning tree/forest on the graph", )
+    sp = add("count-spans", cmd_count_spans, "count spanning trees across all graph edges")
+    sp.add_argument("--json", action="store_true", help="include per-component and forest counts")
+
+    sp = add("span", cmd_span, "mark a spanning tree/forest on the graph", writes=True)
     sp.add_argument("--algo", choices=ALGOS, default="bfs")
     sp.add_argument("--root", help="start node for bfs/dfs")
     sp.add_argument("--max", action="store_true", help="mst: keep the heaviest edges instead of the lightest")
 
-    sp = add("swap-edge", cmd_swap_edge, "exchange a tree edge with an existing cross-link")
+    sp = add("swap-edge", cmd_swap_edge, "exchange a tree edge with an existing cross-link", writes=True)
     sp.add_argument("--in", dest="promote", nargs=2, required=True, metavar="NODE",
                     help="endpoints of the cross-link to promote")
     sp.add_argument("--out", dest="demote", nargs=2, required=True, metavar="NODE",
@@ -299,7 +334,7 @@ def build_parser():
     sp.add_argument("--to", choices=sorted(formats.RENDERERS), default="text")
     sp.add_argument("-o", "--output")
 
-    sp = add("import", cmd_import, "import a Markdown or OPML outline (child = cause of parent)")
+    sp = add("import", cmd_import, "import a Markdown or OPML outline (child = cause of parent)", writes=True)
     sp.add_argument("source")
     sp.add_argument("--format", choices=["md", "opml"])
 

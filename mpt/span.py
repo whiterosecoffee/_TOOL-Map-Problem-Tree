@@ -1,9 +1,49 @@
 """Spanning-tree construction: mark a spanning forest on the graph's edges."""
 from collections import deque
+from math import prod
 
+from . import tree
 from .model import MptError
 
 ALGOS = ("bfs", "dfs", "mst")
+
+
+def _component_count(nodes, adj):
+    """Kirchhoff cofactor with exact Bareiss elimination, as in fst_tool."""
+    if sum(len(adj[n]) for n in nodes) == 2 * (len(nodes) - 1):
+        return 1
+    # Delete one row and column. Degrees still include the omitted node.
+    index = {node: i for i, node in enumerate(nodes[1:])}
+    size = len(index)
+    matrix = [[0] * size for _ in range(size)]
+    for node, i in index.items():
+        matrix[i][i] = len(adj[node])
+        for other in adj[node]:
+            if other in index:
+                matrix[i][index[other]] -= 1
+
+    # A connected component's reduced Laplacian has positive pivots.
+    previous = 1
+    for k in range(size - 1):
+        pivot = matrix[k][k]
+        for i in range(k + 1, size):
+            for j in range(k + 1, size):
+                numerator = pivot * matrix[i][j] - matrix[i][k] * matrix[k][j]
+                matrix[i][j] = numerator // previous
+        previous = pivot
+    return matrix[-1][-1]
+
+
+def count_spans(g):
+    """Count undirected spanning trees and component-wise forests on all edges."""
+    adj = tree.adjacency(g.nodes, g.edges)
+    counts = [{"nodes": nodes, "count": _component_count(nodes, adj)}
+              for nodes in tree.components(adj)]
+    return {
+        "components": counts,
+        "tree_count": counts[0]["count"] if len(counts) == 1 else 0,
+        "forest_count": prod(item["count"] for item in counts),
+    }
 
 
 def span(g, algo="bfs", root=None, maximize=False):

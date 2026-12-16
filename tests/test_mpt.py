@@ -1,13 +1,16 @@
 import contextlib
 import io
+import json
 import os
+from pathlib import Path
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 from mpt import formats, tree
-from mpt.cli import main
+from mpt.cli import build_parser, main
 from mpt.model import Graph, MptError
-from mpt.span import span
+from mpt.span import count_spans, span
 
 
 def graph(edges, weights=None):
@@ -73,6 +76,15 @@ class TreeTests(unittest.TestCase):
 
 
 class SpanTests(unittest.TestCase):
+    def test_counts(self):
+        self.assertEqual(count_spans(Graph())["tree_count"], 0)
+        self.assertEqual(count_spans(graph(PATH))["tree_count"], 1)
+        g = graph([(a, b) for a in "abcd" for b in "abcd" if a < b])
+        self.assertEqual(count_spans(g)["tree_count"], 16)
+        g.add_node("e", "isolate")
+        self.assertEqual(count_spans(g)["forest_count"], 16)
+        self.assertEqual(count_spans(g)["tree_count"], 0)
+
     CYCLE = [("a", "b"), ("b", "c"), ("c", "a"), ("c", "d")]
 
     def check_spanning(self, g):
@@ -188,6 +200,62 @@ class CliTests(unittest.TestCase):
         r("delete", self.f, "c2")
         self.assertNotIn("c2", Graph.load(self.f).nodes)
         self.assertEqual(r("walk", self.f, "--root", "nope")[0], 1)
+
+    def test_catalog_round_trip(self):
+        code, raw, _ = self.run_cli("catalog", "--json")
+        self.assertEqual(code, 0)
+        commands = json.loads(raw)["commands"]
+        self.assertEqual(set(commands), set(build_parser().parse_args(["catalog"]).parsers))
+        self.assertTrue(commands["swap-edge"]["writes_graph"])
+        self.assertFalse(commands["count-spans"]["writes_graph"])
+        self.assertEqual(list(json.loads(self.run_cli("catalog", "svg", "--json")[1])["commands"]), ["render"])
+        self.assertEqual(self.run_cli("catalog", "nonexistent")[0], 1)
+        near = json.loads(self.run_cli("catalog", "count-spans", "--depth", "2", "--json")[1])
+        self.assertEqual(near["commands"]["swap-edge"]["distance"], 2)
+        self.assertNotIn("axis", near["commands"])
+        Path(self.f).write_text(self.run_cli("catalog", "--graph")[1], encoding="utf-8")
+        self.assertEqual(set(tree.view(Graph.load(self.f), "catalog").parent), set(commands))
+
+    def test_count_spans(self):
+        g = graph([("a", "b"), ("c", "b"), ("a", "c")], {("a", "c"): 9})
+        span(g)
+        g.save(self.f)
+        original = Path(self.f).read_bytes()
+        self.assertEqual(self.run_cli("count-spans", self.f), (0, "3\n", ""))
+        self.assertEqual(Path(self.f).read_bytes(), original)
+        g.add_node("x", "isolated")
+        g.save(self.f)
+        counts = json.loads(self.run_cli("count-spans", self.f, "--json")[1])
+        self.assertEqual((counts["tree_count"], counts["forest_count"]), (0, 3))
+
+    def test_swap_and_undo(self):
+        g = graph(PATH + [("a", "c")], {("a", "c"): 5})
+        span(g, "mst")
+        g.save(self.f)
+        original = Path(self.f).read_bytes()
+        args = ("swap-edge", self.f, "--in", "c", "a", "--out")
+        self.assertEqual(self.run_cli(*args, "c", "f")[0], 1)
+        self.assertEqual(Path(self.f).read_bytes(), original)
+        self.assertEqual(self.run_cli(*args, "b", "a")[0], 0)
+        g.edges[0]["tree"] = False
+        g.edges[-1]["tree"] = True
+        self.assertEqual(Graph.load(self.f).edges, g.edges)
+        self.assertEqual(self.run_cli("undo", self.f)[0], 0)
+        self.assertEqual(Path(self.f).read_bytes(), original)
+
+    def test_svg_forest(self):
+        g = graph([("a", "b"), ("b", "c"), ("c", "a")])
+        g.add_node("x", "Risk & <cost>")
+        span(g)
+        g.save(self.f)
+        code, raw, _ = self.run_cli("render", self.f, "--to", "svg", "--root", "c")
+        self.assertEqual(code, 0)
+        svg = ET.fromstring(raw)
+        self.assertEqual(svg.tag, "{http://www.w3.org/2000/svg}svg")
+        labels = [el.text for el in svg.findall(".//{*}text")]
+        self.assertEqual(labels[0], "C")
+        self.assertCountEqual(labels, ["A", "B", "C", "Risk & <cost>"])
+        self.assertEqual(len(svg.findall(".//*[@stroke-dasharray]")), 1)
 
     def test_distance_and_lca(self):
         g = Graph()
